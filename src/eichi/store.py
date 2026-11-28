@@ -122,7 +122,11 @@ def open_db(db_path: Optional[Path] = None) -> sqlite3.Connection:
         db_path.parent.chmod(0o700)
     except OSError:
         pass
-    conn = sqlite3.connect(str(db_path))
+    # Wait for a competing writer (another indexer, a query holding a write
+    # lock) instead of failing at Python's 5s default with "database is locked".
+    busy_ms = int(os.environ.get("EICHI_DB_BUSY_TIMEOUT_MS", "60000"))
+    conn = sqlite3.connect(str(db_path), timeout=busy_ms / 1000.0)
+    conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
     conn.enable_load_extension(True)
     import sqlite_vec  # type: ignore
 

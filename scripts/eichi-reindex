@@ -59,6 +59,7 @@ repo_root="$(cd -P "$script_dir/.." && pwd)"
 
 LOG="${EICHI_REINDEX_LOG:-$HOME/.local/state/eichi-reindex.log}"
 mkdir -p "$(dirname "$LOG")"
+exec 3>&2
 exec >"$LOG" 2>&1
 
 # Detached/launchd invocations get a minimal PATH; widen it so `eichi` (if
@@ -80,9 +81,15 @@ fi
 VENV_PY="$repo_root/.venv/bin/python"
 
 rc=0
+# Retry once on failure: transient errors (e.g. "database is locked" from a
+# concurrent writer) usually clear within seconds.
 run() {
   echo "+ $*"
-  "$@" || rc=1
+  if ! "$@"; then
+    echo "(failed; retrying once after a short pause)"
+    sleep "${EICHI_RETRY_PAUSE:-20}"
+    "$@" || rc=1
+  fi
 }
 
 echo "=== eichi-reindex starting ($(date -u +%FT%TZ)) using $EICHI ==="
@@ -121,4 +128,10 @@ run "$EICHI" index --progress --corpus claude-jsonl
 run "$EICHI" index --progress --corpus claude-watch-queue
 
 echo "=== eichi-reindex done (rc=$rc) at $(date -u +%FT%TZ) ==="
+if [ "$rc" -ne 0 ]; then
+  # Output is redirected to $LOG, so a scheduler wrapper would see nothing.
+  # On failure, replay the log tail to the ORIGINAL stderr (fd 3) so the
+  # wrapper's failure event carries a real error.
+  tail -n 30 "$LOG" >&3
+fi
 exit "$rc"
